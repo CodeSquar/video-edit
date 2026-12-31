@@ -34,7 +34,8 @@ Skia (el motor gráfico de Chrome) dibuja; FFmpeg codifica. Sin GPU, 30 s en 108
 pip install -q skia-python opencv-python-headless numpy onnxruntime
 awk '/^```python motor/{f=1;next}/^```/{f=0}f' <ruta de este SKILL.md> > motor.py
 python motor.py font "Archivo:wdth,wght@125,900" titulo.ttf   # Google Fonts, sintaxis css2
-python motor.py wiki Coffee                                  # imágenes de un artículo de Wikipedia, con licencia
+python motor.py wiki Coffee "Coffee cup"                     # imágenes de artículos de Wikipedia, con licencia
+python motor.py commons "goat lithograph" "coffee plant"     # búsqueda en Wikimedia Commons
 python motor.py get URL a.jpg URL b.jpg                      # descarga con pausas y reintentos
 python motor.py cut foto.jpg sujeto.png                      # recorte con pelo fino, borde sin color de fondo
 python motor.py beats tema.mp3 0 30                          # pulso, ataques y energía del tramo (inicio, duración)
@@ -51,7 +52,7 @@ def frame(c, t):
 run(frame, 1080, 1920, 30, dur=30, audio='mezcla.wav')
 ```
 
-`c` es un `skia.Canvas`: máscaras, trazos, degradés, mezclas, filtros y shaders están todos disponibles. `run` aplica motion blur solo cuando hay movimiento y acepta `post(a, t)` para grano, bloom o color sobre el cuadro BGR.
+`c` es un `skia.Canvas`: máscaras, trazos, degradés, mezclas, filtros y shaders están todos disponibles. `warp()` deforma una imagen (agua, tela, nado). `run` aplica motion blur solo cuando hay movimiento y acepta `post(a, t)` para grano, bloom o color sobre el cuadro BGR.
 
 ```python motor
 import skia, cv2, numpy as np, os, sys, math, json, time, re, subprocess, tempfile, contextlib, multiprocessing as mp
@@ -73,6 +74,7 @@ def ease(t, t0, d, e=out): return e(clamp((t-t0)/d))
 def rnd(*k): return math.sin(sum((i+1)*127.1*v for i, v in enumerate(k))+1.7)*43758.5453 % 1
 def steps(t, fps=12): return math.floor(t*fps+1e-6)/fps
 def load(p):
+    if not isinstance(p, str): return p
     if p not in IM:
         i = skia.Image.open(p); IM[p] = i.makeRasterImage().withDefaultMipmaps()
     return IM[p]
@@ -92,6 +94,14 @@ def img(c, p, x, y, h=None, w=None, rot=0, alpha=1, blur=0, blend=None, ax=.5, a
     c.save(); c.translate(x, y); c.rotate(rot); c.scale(s*sx, s*sy); c.translate(-i.width()*ax, -i.height()*ay)
     if blur > .3: i, k, m = soft(p, blur/s); c.translate(-m, -m); c.scale(1/k, 1/k)
     c.drawImage(i, 0, 0, skia.SamplingOptions(skia.FilterMode.kLinear, skia.MipmapMode.kLinear), q); c.restore()
+def warp(c, p, x, y, h, fn, pad=.2, **k):
+    """imagen deformada (agua, tela, tentáculos, nado); fn(u, v) recibe matrices 0..1 y devuelve (du, dv) en fracciones del alto; k va a img, menos blur"""
+    i = load(p); r = min(1, 2**(math.ceil(math.log2(h/i.height())*2)/2)); q = (p, 'w', r)
+    if q not in IM: a = i.toarray(colorType=skia.kBGRA_8888_ColorType, alphaType=skia.kPremul_AlphaType); IM[q] = cv2.resize(a, None, fx=r, fy=r, interpolation=cv2.INTER_AREA)
+    a = IM[q]; hh, ww = a.shape[:2]; X, Y = int(ww+2*pad*hh), int(hh*(1+2*pad)); u, v = np.meshgrid(np.linspace(-pad*hh/ww, 1+pad*hh/ww, 48, dtype='f4'), np.linspace(-pad, 1+pad, 48, dtype='f4'))
+    du, dv = fn(u.clip(0, 1), v.clip(0, 1)); m = [cv2.resize((g-.5).astype('f4'), (X, Y), interpolation=cv2.INTER_LINEAR) for g in (u*ww-du*hh+0*u, v*hh-dv*hh+0*u)]
+    o = cv2.remap(a, *m, cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT)
+    img(c, skia.Image.fromarray(o, colorType=skia.kBGRA_8888_ColorType, copy=True), x, y, h=h*(1+2*pad), **k)
 def cover(c, p, x, y, w, h, zoom=1, fx=.5, fy=.5):
     """llena el rectángulo recortando; fx, fy = qué parte de la imagen queda en foco"""
     i = load(p); s = max(w/i.width(), h/i.height())*zoom; a, b = w/s, h/s
@@ -124,8 +134,12 @@ def _draw(fr, t, k=1.):
     return s.toarray(colorType=skia.kBGRA_8888_ColorType)[..., :3]
 def _frame(fr, n, fps, post, shutter=.5):
     t = n/fps; d = shutter/fps; g = [cv2.cvtColor(_draw(fr, x, .125), cv2.COLOR_BGR2GRAY) for x in (t, t+d*.95)]; m = 1
-    if cv2.absdiff(*g).max() > 5: v = cv2.DISOpticalFlow_create(1).calc(*g, None); m = int(np.clip(np.percentile(np.hypot(v[..., 0], v[..., 1]), 99)*8/5+1, 1, 12))
-    o = _draw(fr, t) if m == 1 else (sum(_draw(fr, t+d*j/m).astype(np.uint16) for j in range(m))//m).astype(np.uint8)
+    if cv2.absdiff(*g).max() > 5: v = cv2.DISOpticalFlow_create(1).calc(*g, None); v = np.percentile(np.hypot(v[..., 0], v[..., 1]), 99)*8; m = 1 if v < 7 else int(min(12, v/5+3))
+    o = _draw(fr, t)
+    if m > 1:   # lo que se mueve se promedia a media resolución; lo quieto queda nítido
+        s = np.stack([_draw(fr, t+d*j/m, .5) for j in range(m)]); up = lambda x: cv2.resize(x, (W, H), interpolation=cv2.INTER_LINEAR)
+        k = cv2.blur(cv2.dilate((s.max(0)-s.min(0)).max(2), np.ones((3, 3))).astype('f4'), (3, 3)); k = up(np.clip((k-5)/14, 0, 1))[..., None]
+        o = (o*(1-k)+up(s.mean(0, dtype='f4'))*k+.5).astype(np.uint8)
     return np.ascontiguousarray(post(o, t) if post else o).astype(np.uint8)
 def _seg(a):
     i, F = a; f = f'{J["d"]}/{i:04}.mp4'; cv2.setNumThreads(1)
@@ -152,7 +166,7 @@ def run(frame, w, h, fps, dur, audio=None, post=None, crf=19):
         I += [I[0]*0]*(-len(I) % q); cv2.imwrite('sheet.jpg', np.vstack([np.hstack(I[i:i+q]) for i in range(0, len(I), q)])); print('sheet.jpg')
     elif a[0] == 'check':
         st = max(1, round(fps/8)); S = {}; E = set()
-        with X.Pool() as p: D = p.map(_probe, range(0, N, st))
+        with X.Pool() as p: D = p.map(_probe, range(0, N, st)); T1 = time.time(); p.map(_one, range(N//32, N, max(1, N//16)), chunksize=1); eta = (time.time()-T1)/16*N*1.15
         for n, L in D:
             for i, (s, b, r) in enumerate(L):
                 e = S.setdefault(s, [n, 0, 99, b, None]); e[1] += 1; e[2] = min(e[2], r)
@@ -164,11 +178,13 @@ def run(frame, w, h, fps, dur, audio=None, post=None, crf=19):
             v = k*st/fps; m = .25+.2*len(s.split())
             if v < m: E.add(f'poco tiempo: "{s}" {v:.1f}s, necesita {m:.1f}s')
             if r < 2.5: E.add(f'poco contraste: "{s}" {r:.1f}:1')
-        print('\n'.join(sorted(E)) or f'texto OK ({len(S)} líneas)')
+        print('\n'.join(sorted(E)) or f'texto OK ({len(S)} líneas)'); print(f'render completo: unos {eta/60:.1f} min')
     else:
         with tempfile.TemporaryDirectory() as d:
             J['d'] = d; k = max(8, min(24, N//(4*os.cpu_count())))
-            with X.Pool() as p: Q = p.map(_seg, [(i, range(i*k, min(N, i*k+k))) for i in range(-(-N//k))], chunksize=1)
+            with X.Pool() as p: 
+                Q = []
+                for f in p.imap(_seg, [(i, range(i*k, min(N, i*k+k))) for i in range(-(-N//k))]): Q.append(f); print(f'{len(Q)*k*100//N}% {time.time()-T0:.0f}s', flush=True) if len(Q) % 6 == 0 else 0
             open(d+'/l', 'w').write(''.join(f"file '{x}'\n" for x in Q))
             z = ['-i', audio, '-c:a', 'aac', '-b:a', '256k', '-af', 'loudnorm=I=-14:TP=-1.5:LRA=11,apad', '-ar', '48000'] if audio else []
             subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', d+'/l', *z, '-t', str(N/fps), '-c:v', 'libx264', '-preset', 'fast', '-crf', str(crf), '-maxrate', '16M', '-bufsize', '32M', '-pix_fmt', 'yuv420p', '-colorspace', 'bt709', '-color_primaries', 'bt709', '-color_trc', 'bt709', '-movflags', '+faststart', a[1]], check=True)
@@ -179,7 +195,9 @@ def http(u, tries=5):
         try: return R.urlopen(R.Request(u, headers={'User-Agent': 'video-edit/2.0'}), timeout=60).read()
         except Exception as e:
             if getattr(e, 'code', 429) not in (429, 500, 502, 503) or i == tries-1: raise
-            w = str((getattr(e, 'headers', None) or {}).get('retry-after', '')); time.sleep(min(60, int(w) if w.isdigit() else 8)+2*i)
+            w = str((getattr(e, 'headers', None) or {}).get('retry-after', ''))
+            if w.isdigit() and int(w) > 90: raise SystemExit(f'{u}: el sitio bloquea por {w}s; usá otra imagen o la miniatura de 1280px')
+            z = (int(w) if w.isdigit() else 8)+2*i; print(f'límite del sitio, espero {z}s', flush=True); time.sleep(z)
 def cut(src, dst):
     import onnxruntime as ort
     m = os.path.expanduser('~/.cache/birefnet.onnx')
@@ -204,9 +222,11 @@ if __name__ == '__main__':
     if k == 'font': css = R.urlopen(R.Request('https://fonts.googleapis.com/css2?family='+a[0].replace(' ', '+'), headers={'User-Agent': 'curl/8'})).read().decode(); open(a[1], 'wb').write(http(re.search(r'https://[^)]+\.ttf', css)[0])); print(a[1])
     elif k == 'get':
         for u, f in zip(a[::2], a[1::2]): open(f, 'wb').write(http(u)); i = cv2.imread(f); print(f, i.shape[1::-1] if i is not None else 'no es imagen', flush=True); time.sleep(3)
-    elif k == 'wiki':
-        q = dict(action='query', format='json', titles=a[0], redirects=1, generator='images', gimlimit=50, prop='imageinfo', iiprop='url|size|extmetadata', iiurlwidth=1280, iiextmetadatafilter='LicenseShortName|Artist')
-        for p in json.loads(http(f'https://{a[1] if len(a) > 1 else "en"}.wikipedia.org/w/api.php?'+P.urlencode(q))).get('query', {}).get('pages', {}).values():
+    elif k in ('wiki', 'commons'):
+      for x in a:
+        print('##', x, flush=True); c = k == 'commons'; time.sleep(1.5)
+        q = dict(action='query', format='json', **(dict(generator='search', gsrnamespace=6, gsrlimit=12, gsrsearch='filetype:bitmap '+x) if c else dict(titles=x, redirects=1, generator='images', gimlimit=50)), prop='imageinfo', iiprop='url|size|extmetadata', iiurlwidth=1280, iiextmetadatafilter='LicenseShortName|Artist')
+        for p in json.loads(http(f'https://{"commons.wikimedia" if c else "en.wikipedia"}.org/w/api.php?'+P.urlencode(q))).get('query', {}).get('pages', {}).values():
             i = (p.get('imageinfo') or [{}])[0]; m = i.get('extmetadata', {}); g = lambda n: re.sub('<.*?>', '', m.get(n, {}).get('value', '')).strip()[:40]
             if i.get('width', 0) > 500: print(p['title'].split(':', 1)[1], f"{i['width']}x{i['height']}", g('LicenseShortName'), g('Artist'), i.get('thumburl', i['url']).split('?')[0], sep=' | ')
     elif k == 'cut': cut(*a)
@@ -222,11 +242,13 @@ if __name__ == '__main__':
 - En vertical, dejá lo importante lejos de la interfaz de la app (arriba, abajo y borde derecho).
 - Con voz, generá el audio primero y sacá los tiempos de ahí.
 - Material filmado: extraé los cuadros del tramo que usás a JPG y dibujalos por número.
-- Corré los renders largos en segundo plano, a 1080 y una sola vez.
+- `check` estima cuánto tarda el render. Lanzalo siempre en segundo plano, a 1080, y mirá el avance; si pasa de 6 minutos, aliviá antes las escenas caras.
 
 ## Evitá (rompe o frena)
 
 - Hilos o GPU: el motor ya reparte los cuadros entre núcleos; todo se carga antes de `run()`, a nivel de módulo.
+- Un comando en primer plano que supere el límite de tiempo: se corta y se pierde todo.
+- `drawVertices` con textura: 40 veces más lento que `warp()`, que hace lo mismo.
 - `saveLayer` y desenfoques de cuadro completo en cada cuadro: son lo más lento. Precalculalos o achicá el área.
 - Consultas en paralelo a un mismo sitio: bloquean por minutos u horas. De a una y con `get`.
 - Renderizar completo para revisar: `sheet` muestra lo mismo en segundos.
