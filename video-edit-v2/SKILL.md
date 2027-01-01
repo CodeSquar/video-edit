@@ -13,6 +13,7 @@ Sos el editor que contratarían para *este* video. Todo género tiene su techo, 
 - **Un mundo propio.** Paleta, tipografía, materiales y forma de moverse nacen del tema. Si servirían igual para otro video, todavía no son de este.
 - **Cada escena aporta algo nuevo** y provoca la siguiente. El primer cuadro ya engancha.
 - **Juice.** Cada acción importante tiene anticipación, impacto y consecuencia, y la reciben varias capas a la vez: objeto, entorno, cámara, luz, sonido. El detalle chico y el silencio valen tanto como el golpe.
+- **Imágenes:** para ambiente, objetos y lugares, Unsplash; cada request cuesta dinero: sacá el mayor valor con la menor cantidad. Para personas o hechos reales, la fuente original o Wikimedia. Si una fuente frena o no tiene algo bueno, cambiá de fuente, no esperes.
 - **Imagen y sonido son una sola cosa.** La música, la voz o la acción marcan los tiempos antes de animar.
 - **Material real y específico** antes que relleno genérico. Datos y citas, verificados; lo dudoso se dice como dudoso.
 
@@ -34,6 +35,7 @@ Skia (el motor gráfico de Chrome) dibuja; FFmpeg codifica. Sin GPU, 30 s en 108
 pip install -q skia-python opencv-python-headless numpy onnxruntime
 awk '/^```python motor/{f=1;next}/^```/{f=0}f' <ruta de este SKILL.md> > motor.py
 python motor.py font "Archivo:wdth,wght@125,900" titulo.ttf   # Google Fonts, sintaxis css2
+python motor.py unsplash "old street night"                   # 30 fotos por request: descripción, tamaño, autor y URL
 python motor.py wiki Coffee "Coffee cup"                     # imágenes de artículos de Wikipedia, con licencia
 python motor.py commons "goat lithograph" "coffee plant"     # búsqueda en Wikimedia Commons; si está saturada, "Category:Goats in art"
 python motor.py get URL a.jpg URL b.jpg                      # descarga con pausas y reintentos
@@ -196,7 +198,7 @@ def http(u, tries=5):
         except Exception as e:
             if getattr(e, 'code', 429) not in (429, 500, 502, 503) or i == tries-1: raise
             w = str((getattr(e, 'headers', None) or {}).get('retry-after', ''))
-            if w.isdigit() and int(w) > 90: raise SystemExit(f'{u}: el sitio bloquea por {w}s; usá otra imagen o la miniatura de 1280px')
+            if w.isdigit() and int(w) > 15: raise SystemExit(f'{u}: el sitio bloquea por {w}s; seguí con otra fuente')
             z = (int(w) if w.isdigit() else 8)+2*i; print(f'límite del sitio, espero {z}s', flush=True); time.sleep(z)
 def cut(src, dst):
     import onnxruntime as ort
@@ -222,6 +224,13 @@ if __name__ == '__main__':
     if k == 'font': css = R.urlopen(R.Request('https://fonts.googleapis.com/css2?family='+a[0].replace(' ', '+'), headers={'User-Agent': 'curl/8'})).read().decode(); open(a[1], 'wb').write(http(re.search(r'https://[^)]+\.ttf', css)[0])); print(a[1])
     elif k == 'get':
         for u, f in zip(a[::2], a[1::2]): open(f, 'wb').write(http(u)); i = cv2.imread(f); print(f, i.shape[1::-1] if i is not None else 'no es imagen', flush=True); time.sleep(3)
+    elif k == 'unsplash':   # la clave la agrega el entorno, o UNSPLASH_ACCESS_KEY
+      for x in a:
+        h = {'User-Agent': 'video-edit/2.0'}; e = os.environ.get('UNSPLASH_ACCESS_KEY'); h |= {'Authorization': 'Client-ID '+e} if e else {}
+        try: r = R.urlopen(R.Request('https://api.unsplash.com/search/photos?'+P.urlencode(dict(query=x, per_page=30)), headers=h), timeout=30)
+        except Exception as z: raise SystemExit(f'Unsplash no disponible ({z}); seguí con otra fuente')
+        print('##', x, '| requests restantes esta hora:', r.headers.get('X-Ratelimit-Remaining'))
+        for i in json.load(r)['results']: print((i.get('alt_description') or i.get('description') or '')[:70], f"{i['width']}x{i['height']}", i['user']['name'], i['urls']['raw']+'&w=2400&fm=jpg&q=85', sep=' | ')
     elif k in ('wiki', 'commons'):
       for x in a:
         print('##', x, flush=True); c = k == 'commons'; time.sleep(1.5)
