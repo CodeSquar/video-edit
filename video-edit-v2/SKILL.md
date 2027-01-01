@@ -35,7 +35,7 @@ pip install -q skia-python opencv-python-headless numpy onnxruntime
 awk '/^```python motor/{f=1;next}/^```/{f=0}f' <ruta de este SKILL.md> > motor.py
 python motor.py font "Archivo:wdth,wght@125,900" titulo.ttf   # Google Fonts, sintaxis css2
 python motor.py wiki Coffee "Coffee cup"                     # imágenes de artículos de Wikipedia, con licencia
-python motor.py commons "goat lithograph" "coffee plant"     # búsqueda en Wikimedia Commons
+python motor.py commons "goat lithograph" "coffee plant"     # búsqueda en Wikimedia Commons; si está saturada, "Category:Goats in art"
 python motor.py get URL a.jpg URL b.jpg                      # descarga con pausas y reintentos
 python motor.py cut foto.jpg sujeto.png                      # recorte con pelo fino, borde sin color de fondo
 python motor.py beats tema.mp3 0 30                          # pulso, ataques y energía del tramo (inicio, duración)
@@ -225,8 +225,12 @@ if __name__ == '__main__':
     elif k in ('wiki', 'commons'):
       for x in a:
         print('##', x, flush=True); c = k == 'commons'; time.sleep(1.5)
-        q = dict(action='query', format='json', **(dict(generator='search', gsrnamespace=6, gsrlimit=12, gsrsearch='filetype:bitmap '+x) if c else dict(titles=x, redirects=1, generator='images', gimlimit=50)), prop='imageinfo', iiprop='url|size|extmetadata', iiurlwidth=1280, iiextmetadatafilter='LicenseShortName|Artist')
-        for p in json.loads(http(f'https://{"commons.wikimedia" if c else "en.wikipedia"}.org/w/api.php?'+P.urlencode(q))).get('query', {}).get('pages', {}).values():
+        q = dict(action='query', format='json', **(dict(generator='categorymembers', gcmtitle=x, gcmtype='file', gcmlimit=50) if x.startswith('Category:') else dict(generator='search', gsrnamespace=6, gsrlimit=12, gsrsearch='filetype:bitmap '+x) if c else dict(titles=x, redirects=1, generator='images', gimlimit=50)), prop='imageinfo', iiprop='url|size|extmetadata', iiurlwidth=1280, iiextmetadatafilter='LicenseShortName|Artist')
+        for n in range(3):
+            r = json.loads(http(f'https://{"commons.wikimedia" if c else "en.wikipedia"}.org/w/api.php?'+P.urlencode(q)))
+            if 'error' not in r: break
+            print('  ', r['error']['info'][:80], flush=True); time.sleep(6)
+        for p in r.get('query', {}).get('pages', {}).values():
             i = (p.get('imageinfo') or [{}])[0]; m = i.get('extmetadata', {}); g = lambda n: re.sub('<.*?>', '', m.get(n, {}).get('value', '')).strip()[:40]
             if i.get('width', 0) > 500: print(p['title'].split(':', 1)[1], f"{i['width']}x{i['height']}", g('LicenseShortName'), g('Artist'), i.get('thumburl', i['url']).split('?')[0], sep=' | ')
     elif k == 'cut': cut(*a)
